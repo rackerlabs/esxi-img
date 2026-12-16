@@ -1,3 +1,5 @@
+import csv
+import io
 import logging
 import subprocess
 
@@ -17,6 +19,112 @@ class ESXHost:
         else:
             logger.debug("Executing %s", cmd)
             subprocess.run(cmd, check=True)  # noqa: S603
+
+    def _list_network_objects(self, *namespace, required=()):
+        """Read and validate ESXCLI CSV inventory, including during a dry run."""
+        cmd = ["/bin/esxcli", "--formatter=csv", *namespace]
+        logger.debug("Reading network inventory: %s", cmd)
+        result = subprocess.run(  # noqa: S603
+            cmd, check=True, capture_output=True, text=True
+        )
+        if not result.stdout.strip():
+            return []
+
+        reader = csv.DictReader(io.StringIO(result.stdout), strict=True)
+        # ESXCLI versions may include spaces in field names and a trailing comma.
+        headers = {key.replace(" ", "") for key in reader.fieldnames or []}
+        if not set(required).issubset(headers):
+            raise RuntimeError(f"Unexpected CSV fields for {namespace}: {headers}")
+
+        objects = []
+        for row in reader:
+            if None in row or any(value is None for value in row.values()):
+                raise RuntimeError(f"Malformed CSV for {namespace}")
+            item = {key.replace(" ", ""): value for key, value in row.items() if key}
+            if any(not item.get(key) for key in required):
+                raise RuntimeError(f"Missing object identifiers for {namespace}")
+            objects.append(item)
+        return objects
+
+    def clean_all_network_setup(self):
+        """Remove all VMkernels, standard portgroups and standard vSwitches.
+
+        Discover and validate the complete inventory before deleting anything.
+        Reject distributed switches and active VM networking on this first-boot
+        path. A failed command stops cleanup without attempting recreation.
+        """
+        inventories = (
+            (("network", "ip", "interface", "list"), ("Name", "NetstackInstance")),
+            (
+                ("network", "vswitch", "standard", "portgroup", "list"),
+                ("Name", "VirtualSwitch"),
+            ),
+            (("network", "vswitch", "standard", "list"), ("Name",)),
+        )
+        vmkernels, portgroups, switches = (
+            self._list_network_objects(*namespace, required=fields)
+            for namespace, fields in inventories
+        )
+        if self._list_network_objects("network", "vswitch", "dvs", "vmware", "list"):
+            raise RuntimeError("Distributed switches require a separate cleanup path")
+        if self._list_network_objects("network", "vm", "list"):
+            raise RuntimeError(
+                "Active VM networking found; cleanup requires an unused host"
+            )
+
+        commands = [
+            [
+                "/bin/esxcli",
+                "network",
+                "ip",
+                "interface",
+                "remove",
+                "--interface-name",
+                vmk["Name"],
+                "--netstack",
+                vmk["NetstackInstance"],
+            ]
+            for vmk in vmkernels
+        ]
+        commands.extend(
+            [
+                "/bin/esxcli",
+                "network",
+                "vswitch",
+                "standard",
+                "portgroup",
+                "remove",
+                "--portgroup-name",
+                portgroup["Name"],
+                "--vswitch-name",
+                portgroup["VirtualSwitch"],
+            ]
+            for portgroup in portgroups
+        )
+        commands.extend(
+            [
+                "/bin/esxcli",
+                "network",
+                "vswitch",
+                "standard",
+                "remove",
+                "--vswitch-name",
+                switch["Name"],
+            ]
+            for switch in switches
+        )
+        for command in commands:
+            logger.info("Network cleanup: %r", command)
+            self.__execute(command)
+
+        if not self.dry_run:
+            remaining = [
+                self._list_network_objects(*namespace, required=fields)
+                for namespace, fields in inventories
+            ]
+            if any(remaining):
+                raise RuntimeError(f"Network objects remain after cleanup: {remaining}")
+        return commands
 
     def set_hostname(self, hostname: str):
         cmd = [

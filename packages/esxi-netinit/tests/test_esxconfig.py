@@ -12,6 +12,40 @@ def host_mock(mocker):
     return mocker.Mock(spec=ESXHost)
 
 
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_clean_all_network_setup_clears_assignments(
+    network_data_single, meta_data, host_mock, dry_run
+):
+    ec = ESXConfig(
+        NetworkData(network_data_single), MetaDataData(meta_data), 1, dry_run
+    )
+    ec.host = host_mock
+    ec.uplink_map[frozenset(["vmnic0"])] = "vSwitch0"
+    ec.vswitches.add("vSwitch0")
+
+    ec.clean_all_network_setup()
+
+    host_mock.clean_all_network_setup.assert_called_once_with()
+    assert not ec.uplink_map
+    assert not ec.vswitches
+
+
+def test_failed_cleanup_preserves_assignments(
+    network_data_single, meta_data, host_mock
+):
+    ec = ESXConfig(NetworkData(network_data_single), MetaDataData(meta_data), 1)
+    ec.host = host_mock
+    ec.uplink_map[frozenset(["vmnic0"])] = "vSwitch0"
+    ec.vswitches.add("vSwitch0")
+    host_mock.clean_all_network_setup.side_effect = RuntimeError("Cleanup failed")
+
+    with pytest.raises(RuntimeError, match="Cleanup failed"):
+        ec.clean_all_network_setup()
+
+    assert ec.uplink_map == {frozenset(["vmnic0"]): "vSwitch0"}
+    assert ec.vswitches == {"vSwitch0"}
+
+
 def test_configure_requested_dns(host_mock, network_data_single, meta_data):
     ndata = NetworkData(network_data_single)
     meta_data = MetaDataData(meta_data)

@@ -5,8 +5,6 @@ import os
 import sys
 from pathlib import Path
 
-from esxi_netinit.defaults import DEFAULT_PORTGROUP
-from esxi_netinit.defaults import DEFAULT_VSWITCH
 from esxi_netinit.esxconfig import ESXConfig
 from esxi_netinit.meta_data import MetaDataData
 from esxi_netinit.network_data import NetworkData
@@ -61,8 +59,16 @@ def main(config_dir, dry_run):
     esx = ESXConfig(
         network_data, meta_data, config_data.first_extra_vswitch_number, dry_run=dry_run
     )
+    # Resolve every requested uplink before removing the existing networking.
+    networks = [esx.management_network]
+    if config_data.configure_all_networks:
+        networks.extend(esx.other_networks)
+    for net in networks:
+        if not esx.identify_uplinks(net):
+            raise ValueError(f"No uplinks identified for network ID {net.network_id}")
+
     esx.configure_hostname()
-    esx.clean_default_network_setup(DEFAULT_PORTGROUP, DEFAULT_VSWITCH)
+    esx.clean_all_network_setup()
 
     # this configures the Management Network to the default vSwitch
     esx.configure_interface(

@@ -39,6 +39,12 @@ class ESXConfig:
         )
         self.host.destroy_vswitch(name=switch_name)
 
+    def clean_all_network_setup(self):
+        """Remove existing networking and clear cached switch assignments."""
+        self.host.clean_all_network_setup()
+        self.uplink_map.clear()
+        self.vswitches.clear()
+
     def configure_default_route(self):
         """Configures default route.
 
