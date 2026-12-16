@@ -59,14 +59,6 @@ def main(config_dir, dry_run):
     esx = ESXConfig(
         network_data, meta_data, config_data.first_extra_vswitch_number, dry_run=dry_run
     )
-    # Resolve every requested uplink before removing the existing networking.
-    networks = [esx.management_network]
-    if config_data.configure_all_networks:
-        networks.extend(esx.other_networks)
-    for net in networks:
-        if not esx.identify_uplinks(net):
-            raise ValueError(f"No uplinks identified for network ID {net.network_id}")
-
     esx.configure_hostname()
     esx.clean_all_network_setup()
 

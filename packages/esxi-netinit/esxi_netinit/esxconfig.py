@@ -31,19 +31,9 @@ class ESXConfig:
     def configure_hostname(self):
         self.host.set_hostname(self.meta_data.metadata.hostname)
 
-    def clean_default_network_setup(self, portgroup_name, switch_name):
-        """Removes default networking setup left by the installer."""
-        self.host.delete_vmknic(portgroup_name=portgroup_name)
-        self.host.portgroup_remove(
-            switch_name=switch_name, portgroup_name=portgroup_name
-        )
-        self.host.destroy_vswitch(name=switch_name)
-
     def clean_all_network_setup(self):
-        """Remove existing networking and clear cached switch assignments."""
+        """Remove existing networking before configuring this new host."""
         self.host.clean_all_network_setup()
-        self.uplink_map.clear()
-        self.vswitches.clear()
 
     def configure_default_route(self):
         """Configures default route.

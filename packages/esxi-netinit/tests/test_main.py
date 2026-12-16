@@ -3,8 +3,10 @@ import json
 import pytest
 
 from esxi_netinit.configdata import ConfigData
+from esxi_netinit.esxhost import ESXHost
 from esxi_netinit.main import main
 from esxi_netinit.network_data import NetworkData
+from esxi_netinit.nic import NIC
 
 
 @pytest.fixture
@@ -20,13 +22,12 @@ def esx(mocker, network_data_multi_phy):
     networks = NetworkData(network_data_multi_phy).networks
     instance.management_network = networks[0]
     instance.other_networks = networks[1:]
-    instance.identify_uplinks.return_value = [mocker.Mock()]
     return instance
 
 
 @pytest.mark.parametrize("dry_run", [False, True])
 @pytest.mark.parametrize("all_networks", [False, True])
-def test_main_validates_uplinks_then_cleans_before_creating(
+def test_main_cleans_before_creating_management(
     config_dir, esx, mocker, dry_run, all_networks
 ):
     (config_dir / "user_data").touch()
@@ -36,23 +37,17 @@ def test_main_validates_uplinks_then_cleans_before_creating(
 
     main(config_dir, dry_run=dry_run)
 
-    requested = [esx.management_network]
-    if all_networks:
-        requested.extend(esx.other_networks)
-    expected = [mocker.call.identify_uplinks(net) for net in requested]
-    expected.extend(
-        [
-            mocker.call.configure_hostname(),
-            mocker.call.clean_all_network_setup(),
-            mocker.call.configure_interface(
-                esx.management_network,
-                config.management_vswitch,
-                config.management_portgroup,
-            ),
-            mocker.call.configure_default_route(),
-            mocker.call.configure_requested_dns(),
-        ]
-    )
+    expected = [
+        mocker.call.configure_hostname(),
+        mocker.call.clean_all_network_setup(),
+        mocker.call.configure_interface(
+            esx.management_network,
+            config.management_vswitch,
+            config.management_portgroup,
+        ),
+        mocker.call.configure_default_route(),
+        mocker.call.configure_requested_dns(),
+    ]
     if all_networks:
         expected.extend(
             mocker.call.configure_interface(net) for net in esx.other_networks
@@ -61,31 +56,41 @@ def test_main_validates_uplinks_then_cleans_before_creating(
     assert esx.mock_calls == expected
 
 
-@pytest.mark.parametrize("missing_nic_error", [False, True])
-def test_missing_management_uplink_prevents_cleanup(config_dir, esx, missing_nic_error):
-    if missing_nic_error:
-        esx.identify_uplinks.side_effect = ValueError("No NIC with requested MAC")
-    else:
-        esx.identify_uplinks.return_value = []
-
-    with pytest.raises(ValueError):
-        main(config_dir, dry_run=False)
-
-    esx.clean_all_network_setup.assert_not_called()
-    esx.configure_interface.assert_not_called()
-
-
-def test_missing_additional_uplink_prevents_cleanup(config_dir, esx, mocker):
+def test_missing_additional_uplink_leaves_management_configured(
+    config_dir, network_data_multi_phy, mocker
+):
     (config_dir / "user_data").touch()
     load_user_data = mocker.patch("esxi_netinit.main.UserData.from_yaml_file")
     load_user_data.return_value.configdata = ConfigData(configure_all_networks=True)
-    esx.identify_uplinks.side_effect = [[mocker.Mock()], ValueError("Missing NIC")]
+    host = mocker.Mock(spec=ESXHost)
+    mocker.patch("esxi_netinit.esxconfig.ESXHost", return_value=host)
+    find_nic = mocker.patch("esxi_netinit.esxconfig.NICList").return_value.find_by_mac
+    management = NetworkData(network_data_multi_phy).networks[0]
+    find_nic.side_effect = [
+        NIC(
+            name="vmnic0",
+            status="Up",
+            link="Up",
+            mac=management.link.ethernet_mac_address,
+        ),
+        ValueError("Missing NIC"),
+    ]
 
     with pytest.raises(ValueError, match="Missing NIC"):
         main(config_dir, dry_run=False)
 
-    esx.clean_all_network_setup.assert_not_called()
-    esx.configure_interface.assert_not_called()
+    host.clean_all_network_setup.assert_called_once_with()
+    host.add_ip_interface.assert_called_once_with(
+        management.id,
+        "Management Network",
+        management.link.ethernet_mac_address,
+        management.link.mtu,
+    )
+    host.set_static_ipv4.assert_called_once_with(
+        management.id, management.ip_address, management.netmask
+    )
+    host.configure_static_route.assert_called_once_with("172.31.31.1", "default")
+    host.configure_dns.assert_called_once_with(servers=["10.8.255.164", "10.8.255.165"])
 
 
 def test_cleanup_failure_prevents_recreation(config_dir, esx):

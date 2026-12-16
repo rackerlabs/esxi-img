@@ -47,14 +47,9 @@ class ESXHost:
         return objects
 
     def clean_all_network_setup(self):
-        """Remove all VMkernels, standard portgroups and standard vSwitches.
-
-        Discover and validate the complete inventory before deleting anything.
-        Reject distributed switches and active VM networking on this first-boot
-        path. A failed command stops cleanup without attempting recreation.
-        """
+        """Remove existing standard networking during ESXi first boot."""
         inventories = (
-            (("network", "ip", "interface", "list"), ("Name", "NetstackInstance")),
+            (("network", "ip", "interface", "list"), ("Name", "Portgroup")),
             (
                 ("network", "vswitch", "standard", "portgroup", "list"),
                 ("Name", "VirtualSwitch"),
@@ -65,57 +60,14 @@ class ESXHost:
             self._list_network_objects(*namespace, required=fields)
             for namespace, fields in inventories
         )
-        if self._list_network_objects("network", "vswitch", "dvs", "vmware", "list"):
-            raise RuntimeError("Distributed switches require a separate cleanup path")
-        if self._list_network_objects("network", "vm", "list"):
-            raise RuntimeError(
-                "Active VM networking found; cleanup requires an unused host"
+        for vmk in vmkernels:
+            self.delete_vmknic(portgroup_name=vmk["Portgroup"])
+        for portgroup in portgroups:
+            self.portgroup_remove(
+                portgroup_name=portgroup["Name"], switch_name=portgroup["VirtualSwitch"]
             )
-
-        commands = [
-            [
-                "/bin/esxcli",
-                "network",
-                "ip",
-                "interface",
-                "remove",
-                "--interface-name",
-                vmk["Name"],
-                "--netstack",
-                vmk["NetstackInstance"],
-            ]
-            for vmk in vmkernels
-        ]
-        commands.extend(
-            [
-                "/bin/esxcli",
-                "network",
-                "vswitch",
-                "standard",
-                "portgroup",
-                "remove",
-                "--portgroup-name",
-                portgroup["Name"],
-                "--vswitch-name",
-                portgroup["VirtualSwitch"],
-            ]
-            for portgroup in portgroups
-        )
-        commands.extend(
-            [
-                "/bin/esxcli",
-                "network",
-                "vswitch",
-                "standard",
-                "remove",
-                "--vswitch-name",
-                switch["Name"],
-            ]
-            for switch in switches
-        )
-        for command in commands:
-            logger.info("Network cleanup: %r", command)
-            self.__execute(command)
+        for switch in switches:
+            self.destroy_vswitch(name=switch["Name"])
 
         if not self.dry_run:
             remaining = [
@@ -124,7 +76,6 @@ class ESXHost:
             ]
             if any(remaining):
                 raise RuntimeError(f"Network objects remain after cleanup: {remaining}")
-        return commands
 
     def set_hostname(self, hostname: str):
         cmd = [
