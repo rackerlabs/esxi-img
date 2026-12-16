@@ -5,8 +5,6 @@ import os
 import sys
 from pathlib import Path
 
-from esxi_netinit.defaults import DEFAULT_PORTGROUP
-from esxi_netinit.defaults import DEFAULT_VSWITCH
 from esxi_netinit.esxconfig import ESXConfig
 from esxi_netinit.meta_data import MetaDataData
 from esxi_netinit.network_data import NetworkData
@@ -62,7 +60,7 @@ def main(config_dir, dry_run):
         network_data, meta_data, config_data.first_extra_vswitch_number, dry_run=dry_run
     )
     esx.configure_hostname()
-    esx.clean_default_network_setup(DEFAULT_PORTGROUP, DEFAULT_VSWITCH)
+    esx.clean_all_network_setup()
 
     # this configures the Management Network to the default vSwitch
     esx.configure_interface(

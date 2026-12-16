@@ -17,17 +17,37 @@ The files from the config-drive that are used are:
 ## What it does
 
 1. Set the device hostname (from the value supplied in `meta_data.json`)
-2. Delete the default ESXi vmkernel (`vmk0`), portgroup `Management Network` and
-  vswitch (`vswitch0`)
+2. Enumerate existing networking with `esxcli`, then delete all VMkernel adapters
+  on standard portgroups, all standard portgroups and all standard vSwitches, in
+  that order. Verify they are gone before continuing.
 3. Create a new vSwitch, portgroup and vmkernel for the management network (from
   the data supplied in `network_data.json`)
 4. Configure the default route (from the data supplied in `network_data.json`)
 5. Configure the DNS server(s) (from the data supplied in `network_data.json`)
-6. (optionally) Configure additional vswitches, portroups & vmkernels
+6. (optionally) Configure additional vswitches, portgroups & vmkernels
   (from the data supplied in `network_data.json`)
 7. Configure any static routes (from the data supplied in `network_data.json`)
 
 The device should be rebooted after this configuration is applied
+
+### Network cleanup
+
+Run this locally during first boot: deleting the management VMkernel interrupts
+network access until the replacement networking is configured. All existing
+VMkernels on standard portgroups, standard portgroups and standard vSwitches are
+removed, regardless of their names or whether they appear in `network_data.json`.
+This first-boot workflow assumes a freshly installed host using standard
+networking on the default TCP/IP stack. Physical NICs remain available for the
+new switches. Cleanup does not explicitly reset DNS settings or static routes.
+
+Any discovery, deletion or verification failure stops the script before it creates
+replacement networking. There is no automatic rollback after a partial cleanup.
+With `--dry-run`, the script still executes the read-only inventory commands and
+logs the planned deletions and configuration commands without changing the host.
+
+The management network is configured before any additional networks. A missing
+uplink for an additional network stops that configuration, but leaves the
+completed management networking in place.
 
 ## user_data settings
 
@@ -37,7 +57,7 @@ It is a `yaml` file, and esxi_netinit will read the following keys (default valu
 ```yaml
 configure_all_networks: false
 management_vswitch: "vSwitch0"
-management_portgroup: "Management Portgroup"
+management_portgroup: "Management Network"
 first_extra_vswitch_number: 1
 ```
 
@@ -47,7 +67,7 @@ The keys have the following meanings:
 |:---|:---|:---|
 | `configure_all_networks` | `false` | Whether to only configure the management network (default), or all defined networks |
 | `management_vswitch` | "vSwitch0" | Name of the vSwitch to create for the management network |
-| `management_portgroup` | "Management Portrgoup" | Name of the portgroup for the vSwitch on the management network |
+| `management_portgroup` | "Management Network" | Name of the portgroup for the vSwitch on the management network |
 | `first_extra_vswitch_number` | 1 | vSwitches for additional networks will be numbered in sequence starting from this value |
 
 Note that vmkernel nics will be created strictly in sequence `vmk0`, `vmk1`, etc.
